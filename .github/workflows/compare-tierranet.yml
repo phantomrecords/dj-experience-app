@@ -56,7 +56,7 @@ jobs:
               pending=['.']
               while pending:
                   base=pending.pop()
-                  for name,facts in call(lambda f:list(f.mlsd(base))):
+                  for name,facts in call(lambda f:list(f.mlsd('/htdocs/'+base))):
                       kind=facts.get('type','').lower()
                       if name in ('.','..') or kind in ('cdir','pdir'): continue
                       if '/' in name or chr(92) in name or any(ord(c)<32 for c in name): raise ValueError('Unsafe path')
@@ -69,7 +69,7 @@ jobs:
                               def update(b):
                                   nonlocal n
                                   h.update(b); n+=len(b)
-                              f.retrbinary('RETR '+path,update)
+                              f.retrbinary('RETR /htdocs/'+path,update)
                               if 'size' in facts and n!=int(facts['size']): raise ValueError('Size mismatch')
                               return {'bytes':n,'sha256':h.hexdigest()}
                           remote[path]=call(digest)
