@@ -1,0 +1,39 @@
+name: Archive deployed website
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: github-pages
+          run-id: '49805153487'
+          github-token: ${{ github.token }}
+          path: deployed
+      - name: Package exact deployment
+        run: |
+          python3 - <<'PY'
+          import tarfile,zipfile,pathlib,hashlib
+          expected={'index.html','LICENSE.md','NOTICE.md','STOLEN.md','CNAME','.nojekyll'}
+          seen=set()
+          with tarfile.open('deployed/artifact.tar') as t, zipfile.ZipFile('dj-experience-app-deployed.zip','w',zipfile.ZIP_DEFLATED) as z:
+              for m in t:
+                  if m.isdir(): continue
+                  name=m.name.removeprefix('./')
+                  if not m.isfile() or name not in expected or name in seen: raise ValueError('Unexpected deployment entry: '+name)
+                  z.writestr(name,t.extractfile(m).read())
+                  seen.add(name)
+              assert seen==expected, 'Missing deployed files'
+          print('Files archived:',len(seen))
+          print('SHA256:',hashlib.sha256(pathlib.Path('dj-experience-app-deployed.zip').read_bytes()).hexdigest())
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dj-experience-app-deployed
+          path: dj-experience-app-deployed.zip
+          retention-days: 30
+          if-no-files-found: error
