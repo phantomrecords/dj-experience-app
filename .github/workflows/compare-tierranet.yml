@@ -1,0 +1,93 @@
+name: Compare TierraNet and GitHub
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compare file inventories and SHA256
+        env:
+          HOST: ${{ secrets.TIERRANET_HOST }}
+          PORT: ${{ secrets.TIERRANET_PORT }}
+          USER: ${{ secrets.TIERRANET_USERNAME }}
+          PASS: ${{ secrets.TIERRANET_PASSWORD }}
+        run: |
+          python3 - <<'PY'
+          import ftplib,ssl,os,time,hashlib,subprocess,json
+          from pathlib import PurePosixPath,Path
+          f=None
+          def close():
+              global f
+              if f:
+                  try: f.quit()
+                  except Exception: pass
+                  finally: f.close(); f=None
+          def call(fn):
+              global f
+              for attempt in range(5):
+                  try:
+                      if f is None:
+                          f=ftplib.FTP_TLS(context=ssl.create_default_context(),timeout=45)
+                          f.connect(os.environ['HOST'],int(os.environ.get('PORT') or 21))
+                          f.login(os.environ['USER'],os.environ['PASS'])
+                          f.prot_p()
+                      return fn(f)
+                  except (OSError,EOFError,ftplib.error_temp,ftplib.error_perm) as e:
+                      close()
+                      limited='maximum number of clients' in str(e).lower()
+                      if attempt==4 or isinstance(e,ftplib.error_perm) and not limited: raise
+                      time.sleep(180 if limited else 2**attempt)
+          local={}
+          for raw in subprocess.check_output(['git','ls-files','-z']).split(bytes([0])):
+              if not raw: continue
+              p=Path(os.fsdecode(raw))
+              if p.is_symlink() or not p.is_file(): continue
+              local[str(p)]={'bytes':p.stat().st_size,'sha256':hashlib.sha256(p.read_bytes()).hexdigest()}
+          remote={}
+          excluded=[]
+          try:
+              print('FTP login directory:',call(lambda f:f.pwd()))
+              pending=['.']
+              while pending:
+                  base=pending.pop()
+                  for name,facts in call(lambda f:list(f.mlsd(base))):
+                      kind=facts.get('type','').lower()
+                      if name in ('.','..') or kind in ('cdir','pdir'): continue
+                      if '/' in name or chr(92) in name or any(ord(c)<32 for c in name): raise ValueError('Unsafe path')
+                      path=str(PurePosixPath(base)/name)
+                      if kind=='dir': pending.append(path)
+                      elif kind=='file':
+                          def digest(f):
+                              h=hashlib.sha256()
+                              n=0
+                              def update(b):
+                                  nonlocal n
+                                  h.update(b); n+=len(b)
+                              f.retrbinary('RETR '+path,update)
+                              if 'size' in facts and n!=int(facts['size']): raise ValueError('Size mismatch')
+                              return {'bytes':n,'sha256':h.hexdigest()}
+                          remote[path]=call(digest)
+                          print('Compared remote file:',repr(path),flush=True)
+                      else: excluded.append({'path':path,'type':kind})
+          finally: close()
+          report=[]
+          for p in sorted(local.keys()|remote.keys()):
+              a,b=local.get(p),remote.get(p)
+              status='identical' if a==b else 'different' if a and b else 'GitHub only' if a else 'TierraNet only'
+              report.append({'path':p,'status':status,'github':a,'tierranet':b})
+              print(status,repr(p))
+          print('GitHub files:',len(local),'TierraNet files:',len(remote))
+          print('Excluded special entries:',json.dumps(excluded))
+          Path('comparison.json').write_text(json.dumps({'files':report,'excluded':excluded},indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: comparison-report
+          path: comparison.json
+          retention-days: 7
