@@ -1,0 +1,53 @@
+name: Retrieve four TierraNet review files
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Retrieve review files without overwriting existing site
+        env:
+          HOST: ${{ secrets.TIERRANET_HOST }}
+          PORT: ${{ secrets.TIERRANET_PORT }}
+          USER: ${{ secrets.TIERRANET_USERNAME }}
+          PASS: ${{ secrets.TIERRANET_PASSWORD }}
+        run: |
+          python3 - <<'PY'
+          import ftplib,ssl,os,time,pathlib,hashlib
+          out=pathlib.Path('migration-review')
+          out.mkdir(exist_ok=True)
+          for name in ['LICENSE.md','index-WAS-THE-DEFAULT-DOC.htm','index.html','README.md']:
+              for attempt in range(5):
+                  f=ftplib.FTP_TLS(context=ssl.create_default_context(),timeout=45)
+                  try:
+                      f.connect(os.environ['HOST'],int(os.environ.get('PORT') or 21))
+                      f.login(os.environ['USER'],os.environ['PASS'])
+                      f.prot_p()
+                      data=bytearray()
+                      f.retrbinary('RETR /htdocs/'+name,data.extend)
+                      (out/(name+'.review.txt')).write_bytes(data)
+                      print(name,len(data),hashlib.sha256(data).hexdigest())
+                      break
+                  except (OSError,EOFError,ftplib.error_temp,ftplib.error_perm) as e:
+                      limited='maximum number of clients' in str(e).lower()
+                      if attempt==4 or isinstance(e,ftplib.error_perm) and not limited: raise
+                      time.sleep(180 if limited else 2**attempt)
+                  finally:
+                      try: f.quit()
+                      except Exception: pass
+                      f.close()
+          PY
+      - name: Commit review files to separate branch
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -c migration-review-${{ github.run_id }}
+          git add -- migration-review
+          git commit -m 'Retrieve four TierraNet files for comparison'
+          git push origin HEAD
