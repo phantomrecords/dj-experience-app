@@ -1,0 +1,41 @@
+name: Publish TierraNet-identical explainer
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          path: existing
+      - uses: actions/checkout@v4
+        with:
+          ref: migration-review-49804220119
+          path: reviewed
+      - name: Prepare exact TierraNet homepage and legal files
+        run: |
+          mkdir public-site
+          cp reviewed/migration-review/index.html.review.txt public-site/index.html
+          cp reviewed/migration-review/LICENSE.md.review.txt public-site/LICENSE.md
+          cp existing/NOTICE.md existing/STOLEN.md public-site/
+          printf '%s\n' dj-experience.app > public-site/CNAME
+          touch public-site/.nojekyll
+          cmp reviewed/migration-review/index.html.review.txt public-site/index.html
+          sha256sum public-site/index.html
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: public-site
+      - uses: actions/deploy-pages@v4
+        id: deployment
